@@ -32,6 +32,9 @@ M.defaults = {
       ["<S-right>"] = "far_right",
     },
   },
+  --- Selects the way to display the letter for the swap command.
+  --- Can be either "status_bar" or "floating_window"
+  window_picker_display_style = "status_bar",
   ---A function that should prompt the user to select a window.
   ---
   ---The window picker is used to select a window while swapping windows with

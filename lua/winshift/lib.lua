@@ -305,7 +305,7 @@ function M.pick_window(opt)
   local curwin = api.nvim_get_current_win()
   local filter_rules = opt.filter_rules or {}
 
-  local selectable = vim.tbl_filter(function(id)
+  local selectable = vim.tbl_filter(function (id)
     if filter_rules.cur_win and curwin == id then
       return false
     elseif filter_rules.floats and api.nvim_win_get_config(id).relative ~= "" then
@@ -336,19 +336,15 @@ function M.pick_window(opt)
   end
 
   -- If there are no selectable windows: return. If there's only 1, return it without picking.
-  if #selectable == 0 then
-    return -1
-  end
-  if #selectable == 1 then
-    return selectable[1]
-  end
+  if #selectable == 0 then return -1 end
+  if #selectable == 1 then return selectable[1] end
 
   local chars = (opt.picker_chars or "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"):upper()
   local i = 1
+  local mapping = {}
 
   -- Setup UI
-  local mapping = {}
-  for _, id in ipairs(selectable) do
+  for _, id in pairs(selectable) do
     local char = chars:sub(i, i)
 
     mapping[char] = id
@@ -359,20 +355,62 @@ function M.pick_window(opt)
     end
   end
 
-  local floats = M.open_floats(mapping)
-
-  local ok, resp = pcall(utils.input_char, "Pick window: ", { prompt_hl = "ModeMsg" })
-  if not ok then
-    utils.clear_prompt()
+  local function ask_for_choice()
+    local ok, resp = pcall(utils.input_char, "Pick window: ", { prompt_hl = "ModeMsg" })
+    if not ok then
+      utils.clear_prompt()
+    end
+    resp = (resp or ""):upper()
+    return resp
   end
-  resp = (resp or ""):upper()
 
-  M.close_floats(floats)
+  local conf = config.get_config()
+
+  local resp
+  if not conf.window_picker_display_style or conf.window_picker_display_style == "status_bar" then
+    local laststatus = vim.o.laststatus
+    vim.o.laststatus = 2
+
+    local win_opts = M.display_status_bars(mapping)
+    resp = ask_for_choice()
+    M.reset_status_bars(win_opts)
+    vim.o.laststatus = laststatus
+  elseif conf.window_picker_display_style == "floating_window" then
+    local floats = M.open_float_pickers(mapping)
+    resp = ask_for_choice()
+    M.close_float_pickers(floats)
+  end
 
   return mapping[resp]
 end
 
-function M.open_floats(mapping)
+function M.display_status_bars(mapping)
+  local win_opts = {}
+  for key, id in pairs(mapping) do
+    win_opts[id] = {
+      statusline = vim.wo[id].statusline,
+      winhl = vim.wo[id].winhl,
+    }
+
+    utils.set_local(id, {
+      statusline = "%=" .. key .. "%=",
+      winhl = {
+        "StatusLine:WinShiftWindowPicker,StatusLineNC:WinShiftWindowPicker",
+        opt = { method = "append" },
+      },
+    })
+  end
+  vim.cmd("redraw")
+  return win_opts
+end
+
+function M.reset_status_bars(win_opts)
+  for id, opts in pairs(win_opts) do
+    utils.set_local(id, opts)
+  end
+end
+
+function M.open_float_pickers(mapping)
   local floats = {}
   for key, window in pairs(mapping) do
     local bufnr = api.nvim_create_buf(false, true)
@@ -404,13 +442,12 @@ function M.open_floats(mapping)
       floats[float_window] = bufnr
     end
   end
-
   vim.cmd("redraw")
 
   return floats
 end
 
-function M.close_floats(floats)
+function M.close_float_pickers(floats)
   for window, bufnr in pairs(floats) do
     api.nvim_win_close(window, true)
     api.nvim_buf_delete(bufnr, { force = true })

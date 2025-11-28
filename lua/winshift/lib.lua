@@ -4,6 +4,9 @@ local api = vim.api
 local M = {}
 local win_option_store = {}
 
+local float_width = 6
+local float_height = 3
+
 ---@class Node : { [integer]: Node }
 ---@field type '"leaf"'|'"row"'|'"col"'
 ---@field parent Node
@@ -302,7 +305,7 @@ function M.pick_window(opt)
   local curwin = api.nvim_get_current_win()
   local filter_rules = opt.filter_rules or {}
 
-  local selectable = vim.tbl_filter(function (id)
+  local selectable = vim.tbl_filter(function(id)
     if filter_rules.cur_win and curwin == id then
       return false
     elseif filter_rules.floats and api.nvim_win_get_config(id).relative ~= "" then
@@ -333,53 +336,85 @@ function M.pick_window(opt)
   end
 
   -- If there are no selectable windows: return. If there's only 1, return it without picking.
-  if #selectable == 0 then return -1 end
-  if #selectable == 1 then return selectable[1] end
+  if #selectable == 0 then
+    return -1
+  end
+  if #selectable == 1 then
+    return selectable[1]
+  end
 
   local chars = (opt.picker_chars or "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"):upper()
   local i = 1
-  local win_opts = {}
-  local win_map = {}
-  local laststatus = vim.o.laststatus
-  vim.o.laststatus = 2
 
   -- Setup UI
+  local mapping = {}
   for _, id in ipairs(selectable) do
     local char = chars:sub(i, i)
 
-    win_map[char] = id
-    win_opts[id] = {
-      statusline = vim.wo[id].statusline,
-      winhl = vim.wo[id].winhl,
-    }
-
-    utils.set_local(id, {
-      statusline = "%=" .. char .. "%=",
-      winhl = {
-        "StatusLine:WinShiftWindowPicker,StatusLineNC:WinShiftWindowPicker",
-        opt = { method = "append" },
-      },
-    })
+    mapping[char] = id
 
     i = i + 1
-    if i > #chars then break end
+    if i > #chars then
+      break
+    end
   end
 
-  vim.cmd("redraw")
+  local floats = M.open_floats(mapping)
+
   local ok, resp = pcall(utils.input_char, "Pick window: ", { prompt_hl = "ModeMsg" })
   if not ok then
     utils.clear_prompt()
   end
   resp = (resp or ""):upper()
 
-  -- Restore window options
-  for _, id in ipairs(selectable) do
-    utils.set_local(id, win_opts[id])
+  M.close_floats(floats)
+
+  return mapping[resp]
+end
+
+function M.open_floats(mapping)
+  local floats = {}
+  for key, window in pairs(mapping) do
+    local bufnr = api.nvim_create_buf(false, true)
+    if bufnr > 0 then
+      local win_width = api.nvim_win_get_width(window)
+      local win_height = api.nvim_win_get_height(window)
+
+      local middle_col = math.max(0, math.floor(win_width / 2) - float_width)
+      local middle_row = math.max(0, math.floor(win_height / 2) - 1)
+
+      api.nvim_buf_set_lines(bufnr, 0, -1, true, { "", "  " .. key .. "  ", "" })
+
+      local float_window = api.nvim_open_win(bufnr, false, {
+        relative = "win",
+        win = window,
+        row = middle_row,
+        col = middle_col,
+        width = #key == 1 and float_width - 1 or float_width,
+        height = float_height,
+        focusable = false,
+        style = "minimal",
+        border = "single",
+        noautocmd = true,
+      })
+
+      api.nvim_set_option_value("winhl", "Normal:Normal", { win = float_window })
+      api.nvim_set_option_value("diff", false, { win = float_window })
+
+      floats[float_window] = bufnr
+    end
   end
 
-  vim.o.laststatus = laststatus
+  vim.cmd("redraw")
 
-  return win_map[resp]
+  return floats
+end
+
+function M.close_floats(floats)
+  for window, bufnr in pairs(floats) do
+    api.nvim_win_close(window, true)
+    api.nvim_buf_delete(bufnr, { force = true })
+  end
 end
 
 ---@param leaf Node
@@ -393,10 +428,7 @@ function M.create_virtual_set(leaf, flatten)
   local parent = leaf.parent
 
   -- Handle case where moving the leaf will result in a different virtual set.
-  if flatten
-      and #parent == 2
-      and parent[leaf.index % 2 + 1].type == "leaf"
-      and parent.parent then
+  if flatten and #parent == 2 and parent[leaf.index % 2 + 1].type == "leaf" and parent.parent then
     leaf = utils.tbl_clone(leaf)
     parent = utils.tbl_clone(parent.parent)
     parent[leaf.parent.index] = leaf
@@ -424,9 +456,11 @@ function M.create_virtual_set(leaf, flatten)
     last = i
   end
 
-  if (first == leaf.index and last == leaf.index) -- Virtual set is empty
-      or (first == 1 and last == #parent)         -- Virtual set is the same as the normal set
-      or last - first + 1 == 2 then               -- Virtual sets of 2 leaves are pointless
+  if
+    (first == leaf.index and last == leaf.index) -- Virtual set is empty
+    or (first == 1 and last == #parent) -- Virtual set is the same as the normal set
+    or last - first + 1 == 2
+  then -- Virtual sets of 2 leaves are pointless
     return
   end
 
@@ -548,12 +582,16 @@ function M.start_move_mode()
       char, raw = utils.input_char(nil, { clear_prompt = false, allow_non_ascii = true })
       local dir = key_dir_map[char or raw]
 
-      if dir then M.move_win(cur_win, dir) end
+      if dir then
+        M.move_win(cur_win, dir)
+      end
 
       vim.cmd("redraw")
 
       api.nvim_exec_autocmds({ "WinScrolled" }, { modeline = false })
-      vim.schedule(function() vim.cmd("redraw") end)
+      vim.schedule(function()
+        vim.cmd("redraw")
+      end)
     end
   end)
 
@@ -644,13 +682,10 @@ function M.highlight_win(winid)
   }
 
   if vim.fn.has("nvim-0.6") == 1 then
-    hl = utils.vec_join(
-      hl,
-      {
-        "LineNrAbove:WinShiftLineNrAbove",
-        "LineNrBelow:WinShiftLineNrBelow",
-      }
-    )
+    hl = utils.vec_join(hl, {
+      "LineNrAbove:WinShiftLineNrAbove",
+      "LineNrBelow:WinShiftLineNrBelow",
+    })
   end
 
   vim.wo[winid].winhl = table.concat(hl, ",")
